@@ -424,11 +424,11 @@ cp "$INSTALL_DIR/services/umbrel-guardian-backup-trigger.path" "$SYSTEMD_DIR/"
 cp "$INSTALL_DIR/services/umbrel-guardian-cleanshutdown.service" "$SYSTEMD_DIR/"
 
 # ── Deploy OTA-recovery hook (SSD-overlay path) ─────────────────────────────
-# Umbrel 1.7.x's wrapper at /opt/umbrel-custom-hooks/run-pre-start looks for
-# /home/umbrel/umbrel/custom-hooks/pre-start at boot. The path lives on the
-# SSD overlay during normal operation, so this copy is for post-boot manual
-# invocation and for situations where the SSD is mounted before the wrapper
-# runs (e.g., systems without external storage).
+# umbrelOS's wrapper at /opt/umbrel-custom-hooks/run-pre-start looks for
+# /home/umbrel/umbrel/custom-hooks/pre-start at boot. On umbrelOS 2.x this is
+# the copy that runs: the external storage is mounted before the wrapper, so it
+# sees the SSD. On 1.7.x it is for post-boot manual invocation and for systems
+# without external storage; the SD-card copy below covers 1.7.x boots.
 if [ -f "$INSTALL_DIR/custom-hooks/pre-start" ]; then
     mkdir -p "$CUSTOM_HOOKS_DIR"
     cp "$INSTALL_DIR/custom-hooks/pre-start" "$CUSTOM_HOOKS_DIR/pre-start"
@@ -445,6 +445,10 @@ fi
 # PARALLEL with umbrel-custom-pre-start.service, not before it — so when the
 # wrapper checks /home/umbrel/umbrel/custom-hooks/pre-start, it usually sees
 # the empty SD-card-side mount point, not the SSD's content.
+#
+# umbrelOS 2.0 orders the storage mount before the hook, so there this copy is
+# redundant but harmless: the SSD copy above runs. It stays for 1.7.x nodes,
+# and for a node rolled back from 2.x to 1.7.x.
 #
 # Fix: also drop our hook on the SD-card layer at the equivalent path. The
 # wrapper finds it pre-mount, runs it, and the hook polls until the SSD

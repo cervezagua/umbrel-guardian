@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
 # Umbrel Guardian — pre-start hook for OTA + reboot recovery.
 #
-# Umbrel OS 1.7.x exposes /opt/umbrel-custom-hooks/run-pre-start, a wrapper
-# that runs /home/umbrel/umbrel/custom-hooks/pre-start (this file) before
-# umbreld.service starts, with a 5-minute timeout.
+# umbrelOS exposes /opt/umbrel-custom-hooks/run-pre-start, a wrapper that runs
+# /home/umbrel/umbrel/custom-hooks/pre-start (this file) before umbreld.service
+# starts, with a 5-minute timeout. It never holds up umbreld: a failing or
+# hanging hook is logged and boot carries on.
 #
-# Timing wrinkle: umbrel-custom-pre-start.service runs in PARALLEL with
-# umbrel-external-storage.service (which bind-mounts /dev/sda1 onto
-# /home/umbrel/umbrel). Both depend on local-fs.target + are Before=umbrel.service,
-# but neither orders against the other — so at the moment this hook is invoked,
-# the SSD usually hasn't mounted yet and /home/umbrel/umbrel/ is the empty
-# SD-card-side mount point.
+# Timing wrinkle — 1.7.x only. There, umbrel-custom-pre-start.service ran in
+# PARALLEL with umbrel-external-storage.service (which bind-mounts the SSD onto
+# /home/umbrel/umbrel); neither ordered against the other, so at the moment this
+# hook was invoked the SSD usually hadn't mounted yet and /home/umbrel/umbrel/
+# was the empty SD-card-side mount point.
 #
-# This hook is deployed to BOTH layers:
+# umbrelOS 2.0 fixed that upstream ("Run Pi pre-start hooks after external
+# storage mounts"): the storage mounter is now Before=umbrel-custom-pre-start,
+# so on 2.x this file is found on the SSD and config.env is already there.
+#
+# For 1.7.x this hook is still deployed to BOTH layers:
 #   1. /home/umbrel/umbrel/custom-hooks/pre-start  (on the SSD — visible post-mount)
 #   2. The same path on the SD-card layer (mmcblk0p7's
 #      /state/default/persist/data/umbrel-os/home/umbrel/umbrel/custom-hooks/pre-start) —
-#      this is what the wrapper actually finds at boot, before the SSD mounts.
+#      this is what the 1.7.x wrapper actually finds at boot, before the SSD mounts.
 #
-# Both copies run the same logic: poll until the SSD's config.env appears,
-# then run reinstall-services.sh if Guardian's units are missing.
+# Both copies run the same logic: poll until the SSD's config.env appears (on
+# 2.x it already has, and the poll ends at once), then run reinstall-services.sh
+# if Guardian's units are missing.
 
 set -uo pipefail
 

@@ -28,8 +28,8 @@ Runs directly on the host — no Umbrel app store required, no modifications to 
 
 ## 📋 Requirements
 
-- umbrelOS — tested on **1.7.2**, **1.7.4** and **2.0**
-- Raspberry Pi — tested on a **Pi 5 (8 GB)** and a **Pi 4 (4 GB)**
+- umbrelOS — tested on **1.7.2**, **1.7.4** and **2.0**. Updated for **2.1** from its source, but not yet tested on a 2.1 device
+- Raspberry Pi — tested on a **Pi 5 (8 GB)** and a **Pi 4 (4 GB)**, booting from SD card. Booting from a USB or NVMe drive (a Pi 4 can since umbrelOS 2.1) should work but is untested
 - A Telegram bot token (from [@BotFather](https://t.me/BotFather))
 - Your Telegram Chat ID (from [@userinfobot](https://t.me/userinfobot))
 - *(Optional)* An external USB/SATA drive for backups
@@ -37,6 +37,12 @@ Runs directly on the host — no Umbrel app store required, no modifications to 
 ---
 
 ## 🚀 Install
+
+You need a shell on the node. **umbrelOS 2.1 turns SSH off by default on new
+installs** (nodes that were set up before 2.1 keep SSH as it was). Either turn
+SSH on in umbrelOS Settings, or use the Terminal in umbrelOS Settings, which
+opens a shell as the `umbrel` user and works from a phone too. `sudo` asks for
+your Umbrel password either way.
 
 ```bash
 cd ~/umbrel
@@ -51,7 +57,7 @@ If a previous `config.env` exists, the installer asks before overwriting it — 
 2. ⚙️ System prerequisites (Docker group, `python3-venv`)
 3. 🐍 Python prerequisites (a venv is created inside the install dir in step 8)
 4. 📱 Telegram bot token + chat ID + optional safe mode PIN
-5. 💾 Backup drive (auto-detected; if none is connected you can plug one in and re-scan, or explicitly skip — and you're reminded at the end if backups end up unconfigured)
+5. 💾 Backup drive (auto-detected, never offering a partition on the drive umbrelOS runs from; if none is connected you can plug one in and re-scan, or explicitly skip — and you're reminded at the end if backups end up unconfigured)
 6. 🩺 Health monitoring interval
 7. 📦 Copy files to the persistent install directory
 8. 🔧 Install & enable systemd services + deploy the recovery hook (both layers) + build the venv via `pip install -r requirements.txt`
@@ -192,6 +198,11 @@ When the integrity check finds a file damaged here but intact in the backup,
 /restore all      # put all of it back
 ```
 
+On umbrelOS 2.1 this matters more than it used to: umbrelOS reads its SSH
+settings from `umbrel.yaml`, and when it can't apply them SSH stays off. A
+damaged `umbrel.yaml` can therefore lock you out of SSH, and `/restore` from
+Telegram is the way back in that doesn't need a keyboard on the Pi.
+
 Over SSH you can also name one file:
 
 ```bash
@@ -319,7 +330,7 @@ aren't:
 | `ALLOWED_USERS` | `CHAT_IDS`/`CHAT_ID` | Who may issue commands, if that should be a narrower set than who gets alerts |
 | `DISK_THRESHOLD` | `90` | Alert above this disk percentage |
 | `JOURNAL_MAX_SIZE` | `200M` | Cap on the systemd journal, re-applied every boot |
-| `BACKUP_EXCLUDE_CHURN` | `y` | Skip caches umbrelOS regenerates (app stores, thumbnails, file index) |
+| `BACKUP_EXCLUDE_CHURN` | `y` | Skip caches umbrelOS regenerates (app stores, thumbnails, file index, smart-search models and index) |
 | `BACKUP_ESSENTIAL_INCLUDE_HOME` | `n` | Include `home/` — your Files and Photos — in essential snapshots |
 | `BACKUP_SKIP_SPACE_CHECK` | `n` | Run a full clone even when the drive looks too small |
 | `ALERT_REPEAT_HOURS` | `24` | How long an unchanged problem stays quiet before one reminder; `0` never repeats |
@@ -408,7 +419,7 @@ For the tappable command menu, see
 
 `home/` (your Files and Photos) is **not** in essential scope by default. It can be tens of GB, and essential keeps `BACKUP_KEEP` dated copies. Set `BACKUP_ESSENTIAL_INCLUDE_HOME=y` to include it. The full clone always covers it.
 
-**What the full clone leaves out.** umbrelOS mounts external USB drives at `external/<Label>`, network shares at `network/`, and its own backup repo at `backups/` — all *inside* the directory being backed up. Those three are always excluded: without that, a backup drive that umbrelOS auto-mounted would be copied into itself until the drive filled. Regenerable caches (`app-stores/`, `thumbnails/`, `file-index/`, `kopia/`, `lan-ingress/` and similar) are also skipped, mirroring what umbrelOS omits from its own backups; set `BACKUP_EXCLUDE_CHURN=n` for a byte-for-byte clone.
+**What the full clone leaves out.** umbrelOS mounts external USB drives at `external/<Label>`, network shares at `network/`, and its own backup repo at `backups/` — all *inside* the directory being backed up. Those three are always excluded: without that, a backup drive that umbrelOS auto-mounted would be copied into itself until the drive filled. Regenerable caches (`app-stores/`, `thumbnails/`, `file-index/`, `kopia/`, `lan-ingress/`, and umbrelOS 2.1's smart-search `models/` and `embeddings/`, which can run to gigabytes on a Pi 5) are also skipped, mirroring what umbrelOS omits from its own backups; set `BACKUP_EXCLUDE_CHURN=n` for a byte-for-byte clone.
 
 > **Upgrading an existing full clone:** the first run after adding these excludes uses `rsync --delete-excluded`, which removes previously-mirrored copies of the now-excluded paths from the backup drive. It never touches your source data.
 
@@ -635,6 +646,11 @@ Guardian's entire install directory — scripts, services, the `.venv/` with `re
 
 ### The SD-card + SSD timing wrinkle (and how it's handled)
 
+**umbrelOS 1.7.x only.** umbrelOS 2.0 fixed this upstream: the external storage
+is now mounted *before* the pre-start hook runs, so on 2.x the copy on the SSD
+is the one that runs and the SD-card copy is redundant. Guardian still deploys
+both, for nodes on 1.7.x or rolled back to it.
+
 There's a subtle ordering trap on the SD-card-boot + SSD-data layout. `umbrel-custom-pre-start.service` and `umbrel-external-storage.service` are **both** ordered `After=local-fs.target` and `Before=umbrel.service`, but **neither orders against the other** — so they run in parallel. In practice the pre-start hook fires *a few seconds before* the SSD finishes mounting onto `/home/umbrel/umbrel/`. At that instant, `/home/umbrel/umbrel/` is still the empty mount-point directory on the SD card — and Guardian's hook (which lives on the SSD) isn't visible yet. Umbrel's wrapper sees nothing there and exits silently.
 
 Guardian works around this by deploying the hook to **two places**:
@@ -834,8 +850,9 @@ the grant is for a **gateway** instead:
 scripts/umbreld-query.sh  →  /usr/local/lib/umbrel-guardian/umbreld-query.sh
 ```
 
-It allows six procedures and nothing else — five read-only queries that take no
-arguments, plus `apps.restart.mutate` with an app id it validates against
+It allows a short list of procedures and nothing else — read-only queries that
+take no arguments (the update checks under both their 2.x names, `update.*`, and
+the older `system.*` names that 1.7.x has), plus `apps.restart.mutate` with an app id it validates against
 umbrelOS's own format. The result is **tighter than 1.7.4**, where `umbrel`
 could already run `umbreld client <anything>` unaided. `notifications.clear.mutate`
 is deliberately unreachable: clearing removes a notice from the dashboard for
