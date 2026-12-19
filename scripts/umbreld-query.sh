@@ -25,7 +25,27 @@
 # deliberately has no dependencies — no config, no libraries, no state — so
 # there is nothing alongside it to subvert either.
 #
-# It is intentionally boring. Read the whitelist, check the arguments, exec.
+# It is intentionally boring. Read the whitelist, check the arguments, ask.
+#
+# ── Asking over HTTP instead of through the CLI ─────────────────────────────
+# `umbreld client` costs ~19 s a query on a Pi 4 under 2.0, against 1.8 s on
+# 1.7.4 (see lib-umbreld.sh): it boots Node, mints a WebSocket ticket over
+# HTTP, opens the WebSocket, then asks. All the CLI actually needs is the
+# system token in $DATA_DIR/secrets/auth/system-token, sent as a Bearer header
+# to http://localhost/trpc — umbreld accepts it on plain HTTP for any
+# procedure (modules/server/trpc/is-authenticated.ts, auth.ts). So when that
+# token exists, this file makes the same request with curl: one HTTP round
+# trip, no Node.
+#
+# Same access as before, not more: the same whitelisted procedures, the same
+# token the CLI reads, read by the same root process. The token reaches curl
+# through a file descriptor (-H @fd), never through argv, so it does not show
+# up in `ps`. The output is what the CLI prints — the result as indented JSON —
+# so no caller can tell which way was taken.
+#
+# When the token is missing (1.7.x, whose CLI needed none), curl is missing,
+# umbreld does not answer, or it refuses the token, this falls back to the CLI,
+# which is the slow path but the one that has always worked.
 
 set -uo pipefail
 
@@ -41,6 +61,75 @@ refuse() {
 # path — not one the caller can steer.
 UMBRELD="$(command -v umbreld 2>/dev/null || true)"
 [ -n "$UMBRELD" ] || refuse "umbreld not found on PATH ($PATH)"
+
+DATA_DIR=/home/umbrel/umbrel
+SYSTEM_TOKEN="$DATA_DIR/secrets/auth/system-token"
+TRPC_ENDPOINT="http://localhost/trpc"
+CURL="$(command -v curl 2>/dev/null || true)"
+PYTHON="$(command -v python3 2>/dev/null || true)"
+
+# ask <procedure path> <query|mutate> <json input>
+# Prints the result and exits 0, prints umbreld's error and exits 1, or
+# returns 3 when HTTP is not usable here so the caller can use the CLI.
+ask() {
+    local path="$1" kind="$2" input="$3" body status curl_rc
+    [ -n "$CURL" ] && [ -n "$PYTHON" ] && [ -r "$SYSTEM_TOKEN" ] || return 3
+    body=$(mktemp) || return 3
+    # No --max-time: the caller already runs this under `timeout`, and a
+    # restart can legitimately take minutes.
+    if [ "$kind" = "query" ]; then
+        status=$("$CURL" -sS -o "$body" -w '%{http_code}' \
+            -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$SYSTEM_TOKEN")") \
+            -G --data-urlencode "input=$input" "$TRPC_ENDPOINT/$path" 2>/dev/null)
+    else
+        status=$("$CURL" -sS -o "$body" -w '%{http_code}' \
+            -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$SYSTEM_TOKEN")") \
+            -H 'Content-Type: application/json' \
+            --data-binary "$input" "$TRPC_ENDPOINT/$path" 2>/dev/null)
+    fi
+    curl_rc=$?
+    # Hand over to the CLI only when the request certainly never ran: no
+    # connection at all (curl exit 7), or the token refused (401 comes from the
+    # auth middleware, before any procedure). Anything else may have reached
+    # umbreld, and retrying a restart through the CLI would restart the app
+    # twice — so a failure there is reported, not retried.
+    if [ "$curl_rc" -eq 7 ] || [ "$status" = "401" ]; then
+        rm -f "$body"; return 3
+    fi
+    if [ "$curl_rc" -ne 0 ]; then
+        echo "umbreld did not answer over HTTP (curl exit $curl_rc)" >&2
+        rm -f "$body"; return 1
+    fi
+    "$PYTHON" -I -c '
+import json, sys
+try:
+    reply = json.load(open(sys.argv[1]))
+except Exception:
+    # tRPC always answers in JSON, so this page came from whatever sits in
+    # front of umbreld and the procedure never ran: safe to try the CLI.
+    sys.exit(3)
+if isinstance(reply, dict) and "result" in reply:
+    print(json.dumps(reply["result"].get("data"), indent=2))
+    sys.exit(0)
+if isinstance(reply, dict) and "error" in reply:
+    err = reply["error"]
+    print(err.get("message", err) if isinstance(err, dict) else err, file=sys.stderr)
+    sys.exit(1)
+sys.exit(3)
+' "$body"
+    status=$?
+    rm -f "$body"
+    return "$status"
+}
+
+# ask, and if HTTP is not usable, the CLI. Never returns.
+ask_or_cli() {
+    local path="$1" kind="$2" input="$3"; shift 3
+    ask "$path" "$kind" "$input"
+    local rc=$?
+    [ "$rc" -eq 3 ] || exit "$rc"
+    exec "$UMBRELD" client "$@"
+}
 
 PROC="${1:-}"
 [ -n "$PROC" ] || refuse "no procedure given"
@@ -58,7 +147,8 @@ case "$PROC" in
     update.check.query|update.getReleaseChannel.query|\
     system.checkUpdate.query|system.getReleaseChannel.query)
         [ "$#" -eq 0 ] || refuse "$PROC takes no arguments"
-        exec "$UMBRELD" client "$PROC"
+        # The CLI sends {} for a call with no arguments; so does this.
+        ask_or_cli "${PROC%.query}" query '{}' "$PROC"
         ;;
 
     # The one mutation Guardian performs. Restricted to a single flag and an
@@ -67,7 +157,9 @@ case "$PROC" in
     apps.restart.mutate)
         [ "$#" -eq 2 ] && [ "$1" = "--appId" ] || refuse "usage: apps.restart.mutate --appId <id>"
         [[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || refuse "invalid app id"
-        exec "$UMBRELD" client apps.restart.mutate --appId "$2"
+        # Safe to place in JSON as-is: the pattern above allows no quote,
+        # backslash or control character.
+        ask_or_cli apps.restart mutate "{\"appId\":\"$2\"}" apps.restart.mutate --appId "$2"
         ;;
 
     # Notably absent: notifications.clear.mutate, which would remove a notice

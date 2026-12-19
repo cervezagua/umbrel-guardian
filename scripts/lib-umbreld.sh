@@ -33,6 +33,10 @@ GUARDIAN_UMBRELD_WRAPPER="${GUARDIAN_UMBRELD_WRAPPER:-/usr/local/lib/umbrel-guar
 # budget was sized against 1.7.4 and every umbreld-backed command timed out on
 # 2.0 at exactly 42-46 s.
 #
+# The gateway now skips the CLI on 2.x and asks umbreld over HTTP directly
+# (see umbreld-query.sh), which should be far quicker. The budget stays at 90 s
+# because the CLI is still the fallback, and the fallback has to fit too.
+#
 # One number, in one place, so the next version's surprise is a one-line change.
 GUARDIAN_UMBRELD_TIMEOUT="${GUARDIAN_UMBRELD_TIMEOUT:-90}"
 

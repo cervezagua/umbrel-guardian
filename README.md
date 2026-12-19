@@ -792,6 +792,19 @@ touches umbreld now costs roughly ten times what it did. If `/apps` or `/status`
 feels slow, that is where the time goes. Every timeout comes from one value,
 `GUARDIAN_UMBRELD_TIMEOUT` in `scripts/lib-umbreld.sh`.
 
+**The fast path.** All the CLI really needs is the system token at
+`secrets/auth/system-token`, sent to `http://localhost/trpc` as a Bearer header,
+which umbreld accepts on plain HTTP. So on 2.x the gateway makes that request
+with `curl` and only uses `umbreld client` when it has to: no token (1.7.x), no
+`curl`, no connection, or the token refused. That skips starting Node and the
+WebSocket handshake. It should bring a query close to the 1.7.4 figure, but
+that hasn't been measured on a Pi yet; to check, time
+`sudo /usr/local/lib/umbrel-guardian/umbreld-query.sh system.version.query`.
+The token is read by the same root process the CLI was, and reaches `curl`
+through a file descriptor rather than its command line. A restart is never
+retried through the CLI once it may have reached umbreld, so an app is not
+restarted twice.
+
 The limits in `services/umbrel-guardian-bot.service` are sized for the weakest
 hardware this runs on — that Pi 4, with Bitcoin, Electrs and Monero already
 holding about 2.5 GB of its 4 GB before Guardian starts:
