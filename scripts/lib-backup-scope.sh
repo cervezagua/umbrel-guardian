@@ -60,6 +60,13 @@ guardian_full_clone_excludes() {
         echo "/machines/*/operations"
         echo "/machines/*/media"
         echo "/lan-ingress/"
+        # umbrelOS 2.1 smart search: the models it downloads and the index it
+        # builds from them. Both are re-fetched or rebuilt on a restore, and
+        # upstream leaves both out of its own backups. Only a CPU with the Arm
+        # crypto extensions runs them (a Pi 5, not a Pi 4), so on a Pi 4 these
+        # never exist and the lines cost nothing.
+        echo "/embeddings/"
+        echo "/models/"
     fi
 }
 
