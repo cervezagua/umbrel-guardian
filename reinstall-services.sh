@@ -337,12 +337,14 @@ umbrel ALL=(root) NOPASSWD: /home/umbrel/umbrel/umbrel-guardian/scripts/restore_
 # systemd-run grant below instead. A grant with no caller is a grant nobody
 # audits.
 
-# The umbreld gateway. Five read-only queries that take no arguments, and one
+# The umbreld gateway. Read-only queries that take no arguments, and one
 # mutation whose only wildcard is the app id — which the gateway itself
 # validates against umbrelOS's id format before it reaches umbreld.
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh apps.list.query
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh notifications.get.query
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh system.version.query
+umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh update.check.query
+umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh update.getReleaseChannel.query
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh system.checkUpdate.query
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh system.getReleaseChannel.query
 umbrel ALL=(root) NOPASSWD: /usr/local/lib/umbrel-guardian/umbreld-query.sh apps.restart.mutate --appId *

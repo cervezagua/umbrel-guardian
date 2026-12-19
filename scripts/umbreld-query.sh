@@ -14,8 +14,8 @@
 # `umbrel` exactly the "full umbreld API access" that comment is guarding —
 # through the side door, with Guardian holding it open.
 #
-# So the grant is for this file instead, and this file allows six procedures
-# and nothing else. The result is TIGHTER than 1.7.4, where `umbrel` could
+# So the grant is for this file instead, and this file allows a short list of
+# procedures and nothing else. The result is TIGHTER than 1.7.4, where `umbrel` could
 # already run `umbreld client <anything>` unaided.
 #
 # ── Why it must not live with the other scripts ──────────────────────────────
@@ -49,7 +49,13 @@ shift
 case "$PROC" in
     # Read-only queries. None of them takes an argument, so any argument at all
     # means the caller is doing something this wrapper was not built for.
+    #
+    # update.* is where umbrelOS 2.x keeps update checks (modules/update/
+    # routes.ts). The system.* names are kept upstream only "for older
+    # clients", and are what 1.7.x has, so both are allowed and the caller
+    # tries the new one first.
     apps.list.query|notifications.get.query|system.version.query|\
+    update.check.query|update.getReleaseChannel.query|\
     system.checkUpdate.query|system.getReleaseChannel.query)
         [ "$#" -eq 0 ] || refuse "$PROC takes no arguments"
         exec "$UMBRELD" client "$PROC"
