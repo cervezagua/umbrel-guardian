@@ -17,7 +17,7 @@ Runs directly on the host — no Umbrel app store required, no modifications to 
 | 🔌 **Backup Drive Auto-Mount** | udev hot-plug + boot service — mount backup drive automatically |
 | 🔍 **Corruption Detection** | Parses the configs umbrelOS cannot start without, on the node *and* in the backup — a comparison cannot see corruption |
 | 🛟 **Guided Restore** | `/restore` puts a damaged config back from the backup, and refuses to restore the wrong way round |
-| 🩺 **Disk Health** | SMART, SD/eMMC wear and kernel I/O errors, latched so a failing card cannot go quiet again |
+| 🩺 **Disk Health** | SMART (SATA, NVMe and USB drives, including a USB or NVMe boot drive), SD/eMMC wear and kernel I/O errors, latched so a failing card cannot go quiet again |
 | ⚡ **Unclean Shutdown Alerts** | Tells you when the plug was pulled — the most common cause of silently corrupted config |
 | 🔔 **umbrelOS Relay** | Forwards umbrelOS's own notifications, version and available updates to Telegram |
 | 🔐 **Access Control** | Authorized users list + safe mode with PIN lock |
@@ -77,7 +77,7 @@ If a previous `config.env` exists, the installer asks before overwriting it — 
 | `/logs <app_id> [n]` | 📋 Last N lines of an app's container logs (default: 50) |
 | `/backup` | ⏳ Trigger a manual backup immediately |
 | `/verify_backup` | 🔍 Check the backup is actually restorable — including whether its files still parse (add `deep` for a full file-by-file compare) |
-| `/disk_health` | 🩺 Kernel I/O errors, filesystem (ext4) errors, SMART attributes, SD/eMMC wear (alias: `/disks`). A filesystem error means damaged metadata, not a failing drive — repair with `e2fsck` while unmounted |
+| `/disk_health` | 🩺 Kernel I/O errors, filesystem (ext4) errors, SMART attributes including NVMe wear, SD/eMMC wear (alias: `/disks`). The drive umbrelOS runs from is marked *(system drive)*. A filesystem error means damaged metadata, not a failing drive — repair with `e2fsck` while unmounted |
 | `/restore` | 🛟 List config files damaged here but intact in the backup; `/restore all` puts them back (blocked by `/lock` — it writes) |
 | `/storage` | 💾 Per-app storage usage |
 | `/notifications` | 🔔 Pending umbrelOS notifications |
@@ -277,7 +277,7 @@ umbrel-guardian/
 │   ├── apply-timers.sh         ← Root-only timer applier, deployed outside $INSTALL_DIR
 │   ├── restore_file.sh         ← Put a damaged file back from the backup
 │   ├── verify_backup.sh        ← Is the backup restorable? (fast + deep modes)
-│   ├── disk_health.sh          ← SMART / eMMC wear / kernel I/O errors (root)
+│   ├── disk_health.sh          ← SMART (incl. NVMe, USB boot drive) / eMMC wear / kernel I/O errors (root)
 │   ├── umbrel_notifications.sh ← Relay umbrelOS notifications to Telegram
 │   ├── umbrel_update_check.sh  ← Update alerts + post-OTA self-check
 │   ├── storage_usage.sh        ← Per-app storage usage
@@ -749,6 +749,27 @@ accumulate in `.state/`, deduplicated by a monotonic-clock watermark so the same
 buffer is never counted twice. They are reported as order-of-magnitude buckets
 (1+, 10+, 100+, 1000+) that never decay: a drive that threw errors last week is
 still that drive, so the alert does not clear itself when the buffer goes quiet.
+
+**SMART on the drive the node runs from.** Since umbrelOS 2.1 a Pi 4 can boot
+from a USB drive, and a Pi 5 can boot from NVMe. umbrelOS's Storage Manager
+shows health only for NVMe, SATA, SAS and UFS disks and leaves USB disks out on
+purpose, so on a USB-boot Pi Guardian is the only thing watching that drive.
+
+- Disks that hold the running system or its data are marked *(system drive)*,
+  because one failing takes the whole node down. On the classic SD-card layout
+  that is the data SSD; the SD card itself has no SMART and is covered by the
+  kernel I/O error and eMMC checks.
+- Disks on the USB bus are retried through the SAT translation layer when a
+  plain query gets nothing, which most USB-to-SATA adapters need. If the
+  adapter still passes no SMART through, `/disk_health` says so for the system
+  drive instead of treating it like a sleeping backup disk. That is never an
+  alert, since it isn't a failing drive.
+- NVMe drives are judged by their critical-warning bits, media and data
+  integrity errors, and the percentage of rated write endurance used (flagged at
+  70% and 90%). The "too hot right now" bit is shown but not latched, the same
+  choice umbrelOS makes, because it clears once the drive cools.
+
+`smartctl` is part of umbrelOS 2.x. On older versions, install `smartmontools`.
 
 **Pre-install history.** On its first run Guardian makes one short (20 s) attempt
 to read older errors out of journald, records the outcome, and never retries
