@@ -517,7 +517,8 @@ done
 # device behind it; the same rule install.sh uses to keep the system disk out
 # of the backup-drive list.
 SYSTEM_DISKS=" $(lsblk -lno NAME,PKNAME,MOUNTPOINT 2>/dev/null | awk '
-    $3 == "/" || $3 ~ /^\/(boot|home|mnt\/root|mnt\/data|run\/rugpi|run\/rugix|var\/lib\/docker)(\/|$)/ {
+    $3 == "/" || $3 ~ /^\/(home|home\/umbrel\/umbrel|mnt\/data|mnt\/root|mnt\/root\/mnt\/data|var\/lib\/docker)$/ ||
+        $3 ~ /^\/(boot|run\/rugpi|run\/rugix)(\/|$)/ {
         print ($2 != "" ? $2 : $1)
     }' | sort -u | tr '\n' ' ')"
 is_system_disk() { case "$SYSTEM_DISKS" in *" $1 "*) return 0 ;; esac; return 1; }
@@ -537,15 +538,22 @@ if command -v smartctl &>/dev/null && [ "$IS_ROOT" -eq 1 ]; then
         # The system drive is never asleep, so this costs it nothing.
         SMART_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -H -A "$DEV" 2>/dev/null </dev/null)
         SMART_RC=$?
+        # What came back: an overall verdict, an attribute table, or neither.
+        # Some bridges pass -A through but not -H; their sector counts still
+        # matter, so the table alone is enough to go on.
+        smart_usable() { echo "${1:-}" | grep -q "SMART overall-health\|SMART Health Status\|^ID# ATTRIBUTE_NAME\|^Critical Warning:"; }
+
         # USB bridges often need the SAT translation layer spelled out. Asking
         # by transport rather than by error text: bridges fail in several
         # wordings ("Unknown USB bridge", "SMART support is: Unavailable", a
         # bare identity failure), but every one of them is on the usb bus.
-        if ! echo "${SMART_OUT:-}" | grep -q "SMART overall-health\|SMART Health Status"; then
+        # Not after a timeout (124): a hung disk would just hang again, and
+        # each drive gets one SMART_TIMEOUT, not two.
+        if [ "$SMART_RC" -ne 124 ] && ! smart_usable "${SMART_OUT:-}"; then
             if [ "${TRAN:-}" = "usb" ] || echo "${SMART_OUT:-}" | grep -qi "unknown usb bridge\|unsupported"; then
                 SAT_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -d sat -H -A "$DEV" 2>/dev/null </dev/null)
                 SAT_RC=$?
-                if echo "${SAT_OUT:-}" | grep -q "SMART overall-health\|SMART Health Status"; then
+                if smart_usable "${SAT_OUT:-}"; then
                     SMART_OUT="$SAT_OUT"; SMART_RC=$SAT_RC
                 fi
             fi
@@ -556,7 +564,7 @@ if command -v smartctl &>/dev/null && [ "$IS_ROOT" -eq 1 ]; then
         # "could not open the device", which is also what -n standby returns for
         # a sleeping disk: nothing useful either way, so skip.
         if [ $(( SMART_RC & 2 )) -ne 0 ] || [ -z "${SMART_OUT:-}" ] \
-            || ! echo "$SMART_OUT" | grep -q "SMART overall-health\|SMART Health Status"; then
+            || ! smart_usable "$SMART_OUT"; then
             if [ -n "$ROLE" ]; then
                 # Never an --issues line: a bridge that hides SMART is not a
                 # failing drive, and it would latch forever. But it must not
@@ -603,8 +611,12 @@ if command -v smartctl &>/dev/null && [ "$IS_ROOT" -eq 1 ]; then
             continue
         fi
 
-        # Bit 3 (value 8) is the drive's own "I am failing" verdict.
-        if [ $(( SMART_RC & 8 )) -ne 0 ]; then
+        # Bit 3 (value 8) is the drive's own "I am failing" verdict. With no
+        # verdict line at all (-A answered, -H not) there is nothing to judge,
+        # but the attributes below are still read.
+        if ! echo "$SMART_OUT" | grep -q "SMART overall-health\|SMART Health Status"; then
+            SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV$ROLE: no SMART verdict over this adapter; sector counts checked"$'\n'
+        elif [ $(( SMART_RC & 8 )) -ne 0 ]; then
             record "smart:health:$DISK"
         else
             SMART_DETAIL="${SMART_DETAIL}  ✅ $DEV$ROLE: SMART self-assessment passed"$'\n'

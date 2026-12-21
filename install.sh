@@ -42,9 +42,14 @@ err()  { echo "  ❌ $*" >&2; exit 1; }
 system_disks() {
     # Disks holding anything the running system has mounted from its own
     # layout. Matched by mountpoint, not by device name, because the root
-    # filesystem itself is an overlay with no block device behind it.
+    # filesystem itself is an overlay with no block device behind it. Exact
+    # paths, not prefixes, except under /boot and rugpi/rugix's own trees: the
+    # backup drive is mounted at /mnt/root/mnt/<label>, and umbrelOS mounts
+    # other USB drives under /home/umbrel/umbrel/external/ — neither is the
+    # system disk.
     lsblk -lnpo NAME,PKNAME,MOUNTPOINT 2>/dev/null | awk '
-        $3 == "/" || $3 ~ /^\/(boot|home|mnt\/root|mnt\/data|run\/rugpi|run\/rugix|var\/lib\/docker)(\/|$)/ {
+        $3 == "/" || $3 ~ /^\/(home|home\/umbrel\/umbrel|mnt\/data|mnt\/root|mnt\/root\/mnt\/data|var\/lib\/docker)$/ ||
+        $3 ~ /^\/(boot|run\/rugpi|run\/rugix)(\/|$)/ {
             print ($2 != "" ? $2 : $1)
         }' | sort -u
 }

@@ -199,10 +199,19 @@ fi
 [ "$MODE" = "check" ] && printf '%s\n' "$CURRENT" > "$VERSION_FILE" 2>/dev/null
 
 # ── Update availability ──────────────────────────────────────────────────────
-# umbrelOS 2.x moved update checks to update.*; the system.* names survive only
-# as aliases for older clients, and are all 1.7.x has. New name first: on 1.7.x
-# the miss is one cheap failed call, on 2.x the alias is never needed.
-CHANNEL=$(umbreld_json "update.getReleaseChannel.query" || umbreld_json "system.getReleaseChannel.query" || true)
+# umbrelOS 2.1 moved update checks to update.*; the system.* names survive only
+# as aliases for older clients, and are all 2.0 and 1.7.x have. Pick by the
+# version already in hand, so 2.0 never pays for a call that cannot succeed
+# (a full ~19 s through the CLI). On 2.1+ the alias stays as a fallback.
+if [ "$(printf '%s\n' "2.1.0" "${CURRENT%%-*}" | sort -V | head -1)" = "2.1.0" ]; then
+    update_query() { umbreld_json "update.$1.query" "${@:3}" || umbreld_json "system.$2.query" "${@:3}"; }
+else
+    update_query() { umbreld_json "system.$2.query" "${@:3}"; }
+fi
+
+# Only --report shows the channel, so the timer does not ask for it.
+CHANNEL=""
+[ "$MODE" = "report" ] && CHANNEL=$(update_query getReleaseChannel getReleaseChannel || true)
 
 should_check_network() {
     [ -f "$STAMP_FILE" ] || return 0
@@ -216,8 +225,7 @@ AVAILABLE=""; NEW_VERSION=""
 if [ "$MODE" = "report" ] || should_check_network; then
     # One call, both fields — asking twice would double the network round trips
     # for a single question.
-    UPDATE_INFO=$(umbreld_json "update.check.query" "available" "version" \
-        || umbreld_json "system.checkUpdate.query" "available" "version" || true)
+    UPDATE_INFO=$(update_query check checkUpdate "available" "version" || true)
     AVAILABLE=$(printf '%s\n' "${UPDATE_INFO:-}" | sed -n '1p')
     NEW_VERSION=$(printf '%s\n' "${UPDATE_INFO:-}" | sed -n '2p')
     [ "$MODE" = "check" ] && touch "$STAMP_FILE" 2>/dev/null

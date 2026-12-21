@@ -72,7 +72,7 @@ PYTHON="$(command -v python3 2>/dev/null || true)"
 # Prints the result and exits 0, prints umbreld's error and exits 1, or
 # returns 3 when HTTP is not usable here so the caller can use the CLI.
 ask() {
-    local path="$1" kind="$2" input="$3" body status curl_rc
+    local path="$1" kind="$2" input="$3" body status curl_rc status_code
     [ -n "$CURL" ] && [ -n "$PYTHON" ] && [ -r "$SYSTEM_TOKEN" ] || return 3
     body=$(mktemp) || return 3
     # No --max-time: the caller already runs this under `timeout`, and a
@@ -88,11 +88,12 @@ ask() {
             --data-binary "$input" "$TRPC_ENDPOINT/$path" 2>/dev/null)
     fi
     curl_rc=$?
+    status_code="$status"
     # Hand over to the CLI only when the request certainly never ran: no
     # connection at all (curl exit 7), or the token refused (401 comes from the
     # auth middleware, before any procedure). Anything else may have reached
     # umbreld, and retrying a restart through the CLI would restart the app
-    # twice — so a failure there is reported, not retried.
+    # twice — so for a mutation a failure there is reported, not retried.
     if [ "$curl_rc" -eq 7 ] || [ "$status" = "401" ]; then
         rm -f "$body"; return 3
     fi
@@ -106,7 +107,8 @@ try:
     reply = json.load(open(sys.argv[1]))
 except Exception:
     # tRPC always answers in JSON, so this page came from whatever sits in
-    # front of umbreld and the procedure never ran: safe to try the CLI.
+    # front of umbreld. For a query that is safe to retry through the CLI;
+    # the caller below decides for a mutation.
     sys.exit(3)
 if isinstance(reply, dict) and "result" in reply:
     print(json.dumps(reply["result"].get("data"), indent=2))
@@ -119,6 +121,13 @@ sys.exit(3)
 ' "$body"
     status=$?
     rm -f "$body"
+    # A proxy page in place of an answer (a 502 or 504 from lan-ingress) can
+    # arrive after umbreld has already started a restart, so a mutation is
+    # never handed to the CLI on it: that would restart the app twice.
+    if [ "$status" -eq 3 ] && [ "$kind" != "query" ]; then
+        echo "umbreld gave no answer over HTTP (HTTP $status_code); not retrying a change that may have run" >&2
+        return 1
+    fi
     return "$status"
 }
 
