@@ -84,12 +84,28 @@ except Exception:
                 break
             except Exception:
                 pass
+if data is None:
+    # A bare scalar (getReleaseChannel answers "stable") after a log line has
+    # no brace to find, so try each line on its own, last first.
+    for line in reversed(raw.splitlines()):
+        try:
+            data = json.loads(line)
+            break
+        except Exception:
+            pass
+# Fail when the answer is not the one asked for, so a caller can fall back to
+# an older procedure name: an unknown procedure can come back as a printed
+# error object rather than a non-zero exit.
 if keys:
+    if not isinstance(data, dict) or not any(k in data for k in keys):
+        sys.exit(1)
     for k in keys:
-        v = data.get(k) if isinstance(data, dict) else None
+        v = data.get(k)
         print("" if v is None else v)
 elif data is not None and not isinstance(data, (dict, list)):
     print(data)
+else:
+    sys.exit(1)
 ' "$@" 2>/dev/null
 }
 
@@ -183,7 +199,19 @@ fi
 [ "$MODE" = "check" ] && printf '%s\n' "$CURRENT" > "$VERSION_FILE" 2>/dev/null
 
 # ── Update availability ──────────────────────────────────────────────────────
-CHANNEL=$(umbreld_json "system.getReleaseChannel.query" || true)
+# umbrelOS 2.1 moved update checks to update.*; the system.* names survive only
+# as aliases for older clients, and are all 2.0 and 1.7.x have. Pick by the
+# version already in hand, so 2.0 never pays for a call that cannot succeed
+# (a full ~19 s through the CLI). On 2.1+ the alias stays as a fallback.
+if [ "$(printf '%s\n' "2.1.0" "${CURRENT%%-*}" | sort -V | head -1)" = "2.1.0" ]; then
+    update_query() { umbreld_json "update.$1.query" "${@:3}" || umbreld_json "system.$2.query" "${@:3}"; }
+else
+    update_query() { umbreld_json "system.$2.query" "${@:3}"; }
+fi
+
+# Only --report shows the channel, so the timer does not ask for it.
+CHANNEL=""
+[ "$MODE" = "report" ] && CHANNEL=$(update_query getReleaseChannel getReleaseChannel || true)
 
 should_check_network() {
     [ -f "$STAMP_FILE" ] || return 0
@@ -197,7 +225,7 @@ AVAILABLE=""; NEW_VERSION=""
 if [ "$MODE" = "report" ] || should_check_network; then
     # One call, both fields — asking twice would double the network round trips
     # for a single question.
-    UPDATE_INFO=$(umbreld_json "system.checkUpdate.query" "available" "version" || true)
+    UPDATE_INFO=$(update_query check checkUpdate "available" "version" || true)
     AVAILABLE=$(printf '%s\n' "${UPDATE_INFO:-}" | sed -n '1p')
     NEW_VERSION=$(printf '%s\n' "${UPDATE_INFO:-}" | sed -n '2p')
     [ "$MODE" = "check" ] && touch "$STAMP_FILE" 2>/dev/null

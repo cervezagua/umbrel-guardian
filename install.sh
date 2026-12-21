@@ -28,12 +28,46 @@ warn() { echo "  ⚠️  $*"; }
 err()  { echo "  ❌ $*" >&2; exit 1; }
 
 # Non-system partitions that could serve as backup targets.
-# Excludes: SD card (mmcblk*), zram, loop, the boot/rugpi partitions, and the
-# Umbrel data partition. $NF=="part" guards against lsblk column-collapse when
-# columns like MOUNTPOINT are empty.
+# Excludes: SD card (mmcblk*), zram, loop, the boot/rugpi partitions, the
+# Umbrel data partition, and EVERY partition on a disk the system runs from.
+# $NF=="part" guards against lsblk column-collapse when columns like
+# MOUNTPOINT are empty.
+#
+# The last one matters since umbrelOS 2.1 boots a Pi 4 from USB (a Pi 5 can
+# already boot from NVMe). Then the system disk is an sd*/nvme* disk, not
+# mmcblk, and its A/B layout keeps the inactive system slot UNMOUNTED — so
+# the mountpoint filters below do not see it, and it would be offered as an
+# empty "backup drive". The next OS update writes over that slot, backups and
+# all.
+system_disks() {
+    # Disks holding anything the running system has mounted from its own
+    # layout. Matched by mountpoint, not by device name, because the root
+    # filesystem itself is an overlay with no block device behind it. Exact
+    # paths, not prefixes, except under /boot and rugpi/rugix's own trees: the
+    # backup drive is mounted at /mnt/root/mnt/<label>, and umbrelOS mounts
+    # other USB drives under /home/umbrel/umbrel/external/ — neither is the
+    # system disk.
+    lsblk -lnpo NAME,PKNAME,MOUNTPOINT 2>/dev/null | awk '
+        $3 == "/" || $3 ~ /^\/(home|home\/umbrel\/umbrel|mnt\/data|mnt\/root|mnt\/root\/mnt\/data|var\/lib\/docker)$/ ||
+        $3 ~ /^\/(boot|run\/rugpi|run\/rugix)(\/|$)/ {
+            print ($2 != "" ? $2 : $1)
+        }' | sort -u
+}
+
 scan_backup_drives() {
-    lsblk -lnpo NAME,SIZE,LABEL,MOUNTPOINT,TYPE 2>/dev/null \
-        | awk '$NF=="part"' \
+    local disks
+    disks=$(system_disks)
+    lsblk -lnpo NAME,SIZE,LABEL,MOUNTPOINT,TYPE,PKNAME 2>/dev/null \
+        | awk -v sys="$disks" '
+            BEGIN { n = split(sys, d, "\n"); for (i = 1; i <= n; i++) if (d[i] != "") skip[d[i]] = 1 }
+            # PKNAME is the last column when present; TYPE is then second-last.
+            ($NF == "part" || $(NF-1) == "part") {
+                parent = ($NF == "part") ? "" : $NF
+                if (parent != "" && (parent in skip)) next
+                if ($NF != "part") $NF = ""
+                sub(/[ \t]+$/, "")
+                print
+            }' \
         | grep -v 'mmcblk\|loop\|zram' \
         | grep -v '/mnt/root/mnt/data\|/mnt/data' \
         | grep -v '/run/rugpi\|/boot'

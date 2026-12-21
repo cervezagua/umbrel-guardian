@@ -201,18 +201,27 @@ threshold() {
 }
 
 describe() {
-    local key="$1" lbl; lbl=$(label "$2")
+    local key="$1" lbl role=""; lbl=$(label "$2")
+    # A failing system drive takes the whole node down, unlike a failing
+    # backup drive, so say which one it is. Stable across runs (the hash in
+    # health_check.sh sees the same text) unless the node boots another disk.
     case "$key" in
-        ioerr:*)         echo "🚨 ${key#ioerr:}: $lbl kernel I/O errors — the drive is failing reads or writes" ;;
+        smart:*|ioerr:*) is_system_disk "${key##*:}" && role=" (system drive)" ;;
+    esac
+    case "$key" in
+        ioerr:*)         echo "🚨 ${key#ioerr:}${role}: $lbl kernel I/O errors — the drive is failing reads or writes" ;;
         fserr:*)         echo "🚨 ${key#fserr:}: $lbl filesystem errors — the filesystem is damaged, not necessarily the drive. Repair with e2fsck while it is unmounted" ;;
         usbreset:*)      echo "⚠️ usb ${key#usbreset:}: $lbl bus resets — check the cable and the power supply" ;;
         medium)          echo "🚨 $lbl unrecoverable medium errors — a drive has bad sectors" ;;
         readonly)        echo "🚨 A filesystem was remounted read-only — the kernel gave up on writes" ;;
-        smart:health:*)  echo "🚨 /dev/${key##*:}: SMART self-assessment FAILED — the drive predicts its own failure" ;;
-        smart:realloc:*) echo "🚨 /dev/${key##*:}: $lbl reallocated sectors — the drive is going bad" ;;
-        smart:pending:*) echo "🚨 /dev/${key##*:}: $lbl sectors pending reallocation — the drive is going bad" ;;
-        smart:uncorr:*)  echo "🚨 /dev/${key##*:}: $lbl uncorrectable sectors — the drive is going bad" ;;
-        smart:crc:*)     echo "⚠️ /dev/${key##*:}: $lbl interface CRC errors — suspect the cable, not the disk" ;;
+        smart:health:*)  echo "🚨 /dev/${key##*:}${role}: SMART self-assessment FAILED — the drive predicts its own failure" ;;
+        smart:realloc:*) echo "🚨 /dev/${key##*:}${role}: $lbl reallocated sectors — the drive is going bad" ;;
+        smart:pending:*) echo "🚨 /dev/${key##*:}${role}: $lbl sectors pending reallocation — the drive is going bad" ;;
+        smart:uncorr:*)  echo "🚨 /dev/${key##*:}${role}: $lbl uncorrectable sectors — the drive is going bad" ;;
+        smart:crc:*)     echo "⚠️ /dev/${key##*:}${role}: $lbl interface CRC errors — suspect the cable, not the disk" ;;
+        smart:media:*)   echo "🚨 /dev/${key##*:}${role}: $lbl media and data integrity errors — the drive is going bad" ;;
+        smart:wear90:*)  echo "🚨 /dev/${key##*:}${role}: has used 90%+ of its rated write endurance" ;;
+        smart:wear70:*)  echo "⚠️ /dev/${key##*:}${role}: has used 70%+ of its rated write endurance" ;;
         mmc:eolwarn:*)   echo "⚠️ ${key##*:}: eMMC pre-EOL warning — 80% of its reserve blocks are used" ;;
         mmc:eolurgent:*) echo "🚨 ${key##*:}: eMMC pre-EOL URGENT — replace this card" ;;
         mmc:life90:*)    echo "🚨 ${key##*:}: eMMC has used 90%+ of its rated write life" ;;
@@ -496,37 +505,121 @@ for MMC_DIR in /sys/class/mmc_host/mmc*/mmc*:*/; do
 done
 
 # ── SMART ────────────────────────────────────────────────────────────────────
+# The disks the system itself runs from. On the classic layout that is the SD
+# card, which has no SMART and is skipped below. Since umbrelOS 2.1 a Pi 4 can
+# boot from a USB drive (a Pi 5 can boot from NVMe), and then the boot drive is
+# an sd*/nvme* disk that umbrelOS's own Storage Manager never looks at: it only
+# lists NVMe, SATA, SAS and UFS disks, and deliberately leaves USB out. For a
+# USB-boot Pi this check is the only drive-health signal there is, and a
+# failure on that disk takes the whole node with it, so it is named as such.
+#
+# Found by mountpoint, not device name, because / is an overlay with no block
+# device behind it; the same rule install.sh uses to keep the system disk out
+# of the backup-drive list.
+SYSTEM_DISKS=" $(lsblk -lno NAME,PKNAME,MOUNTPOINT 2>/dev/null | awk '
+    $3 == "/" || $3 ~ /^\/(home|home\/umbrel\/umbrel|mnt\/data|mnt\/root|mnt\/root\/mnt\/data|var\/lib\/docker)$/ ||
+        $3 ~ /^\/(boot|run\/rugpi|run\/rugix)(\/|$)/ {
+        print ($2 != "" ? $2 : $1)
+    }' | sort -u | tr '\n' ' ')"
+is_system_disk() { case "$SYSTEM_DISKS" in *" $1 "*) return 0 ;; esac; return 1; }
+
 SMART_AVAILABLE=0
 SMART_DETAIL=""
 if command -v smartctl &>/dev/null && [ "$IS_ROOT" -eq 1 ]; then
     SMART_AVAILABLE=1
-    for DISK in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1}'); do
+    while read -r DISK _TYPE TRAN; do
+        [ "$_TYPE" = "disk" ] || continue
         case "$DISK" in mmcblk*|zram*|loop*|ram*) continue ;; esac   # no SMART on these
         DEV="/dev/$DISK"
+        ROLE=""
+        is_system_disk "$DISK" && ROLE=" (system drive)"
 
         # -n standby: never spin up a sleeping drive just to ask how it feels.
-        SMART_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -H -A "$DEV" 2>/dev/null)
+        # The system drive is never asleep, so this costs it nothing.
+        SMART_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -H -A "$DEV" 2>/dev/null </dev/null)
         SMART_RC=$?
-        # USB bridges often need the SAT translation layer spelled out.
-        if [ "$SMART_RC" -ne 0 ] && echo "${SMART_OUT:-}" | grep -qi "unknown usb bridge\|unsupported"; then
-            SMART_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -d sat -H -A "$DEV" 2>/dev/null)
-            SMART_RC=$?
+        # What came back: an overall verdict, an attribute table, or neither.
+        # Some bridges pass -A through but not -H; their sector counts still
+        # matter, so the table alone is enough to go on.
+        smart_usable() { echo "${1:-}" | grep -q "SMART overall-health\|SMART Health Status\|^ID# ATTRIBUTE_NAME\|^Critical Warning:"; }
+
+        # USB bridges often need the SAT translation layer spelled out. Asking
+        # by transport rather than by error text: bridges fail in several
+        # wordings ("Unknown USB bridge", "SMART support is: Unavailable", a
+        # bare identity failure), but every one of them is on the usb bus.
+        # Not after a timeout (124): a hung disk would just hang again, and
+        # each drive gets one SMART_TIMEOUT, not two.
+        if [ "$SMART_RC" -ne 124 ] && ! smart_usable "${SMART_OUT:-}"; then
+            if [ "${TRAN:-}" = "usb" ] || echo "${SMART_OUT:-}" | grep -qi "unknown usb bridge\|unsupported"; then
+                SAT_OUT=$(timeout "$SMART_TIMEOUT" smartctl -n standby -d sat -H -A "$DEV" 2>/dev/null </dev/null)
+                SAT_RC=$?
+                if smart_usable "${SAT_OUT:-}"; then
+                    SMART_OUT="$SAT_OUT"; SMART_RC=$SAT_RC
+                fi
+            fi
         fi
 
         # smartctl's exit status is a BITMASK, not a code — testing -eq 0 would
         # discard every result that carries any warning bit. Bit 1 (value 2) is
         # "could not open the device", which is also what -n standby returns for
         # a sleeping disk: nothing useful either way, so skip.
-        if [ $(( SMART_RC & 2 )) -ne 0 ] || [ -z "${SMART_OUT:-}" ]; then
-            SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV: no SMART data (asleep, or not SMART-capable over USB)"$'\n'
+        if [ $(( SMART_RC & 2 )) -ne 0 ] || [ -z "${SMART_OUT:-}" ] \
+            || ! smart_usable "$SMART_OUT"; then
+            if [ -n "$ROLE" ]; then
+                # Never an --issues line: a bridge that hides SMART is not a
+                # failing drive, and it would latch forever. But it must not
+                # read like the harmless sleeping-backup-disk case either.
+                SMART_DETAIL="${SMART_DETAIL}  ⚠️ $DEV$ROLE: no SMART data — its USB adapter does not pass SMART through. Kernel I/O errors on it are still watched"$'\n'
+            else
+                SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV: no SMART data (asleep, or not SMART-capable over USB)"$'\n'
+            fi
             continue
         fi
 
-        # Bit 3 (value 8) is the drive's own "I am failing" verdict.
-        if [ $(( SMART_RC & 8 )) -ne 0 ]; then
+        if echo "$SMART_OUT" | grep -q "^Critical Warning:"; then
+            # NVMe. smartctl fails the overall verdict (bit 3) when ANY critical
+            # warning bit is set, and bit 1 of that byte only says the drive is
+            # too hot right now — it clears once the drive cools. umbrelOS reads
+            # the bits itself and leaves that one out (internal-storage.ts);
+            # latching it here would keep a drive that once ran warm flagged as
+            # failing forever.
+            CW=$(echo "$SMART_OUT" | awk -F: '/^Critical Warning:/ {gsub(/[ \t]/, "", $2); print $2; exit}')
+            if [[ "${CW:-}" =~ ^0x[0-9a-fA-F]+$ ]] && [ $(( CW & ~0x02 )) -ne 0 ]; then
+                record "smart:health:$DISK"
+            elif [[ "${CW:-}" =~ ^0x[0-9a-fA-F]+$ ]] && [ $(( CW & 0x02 )) -ne 0 ]; then
+                SMART_DETAIL="${SMART_DETAIL}  ⚠️ $DEV$ROLE: running hotter than its rated limit right now"$'\n'
+            else
+                SMART_DETAIL="${SMART_DETAIL}  ✅ $DEV$ROLE: NVMe health log clean"$'\n'
+            fi
+
+            # NVMe's equivalent of reallocated/uncorrectable sectors.
+            MEDIA=$(echo "$SMART_OUT" | awk -F: '/^Media and Data Integrity Errors:/ {gsub(/[ \t,]/, "", $2); print $2; exit}')
+            if [[ "${MEDIA:-}" =~ ^[0-9]+$ ]] && [ "$MEDIA" -gt 0 ]; then
+                record "smart:media:$DISK" "$MEDIA"
+                SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV: media and data integrity errors = $MEDIA"$'\n'
+            fi
+
+            # The drive's own estimate of rated write endurance used, which
+            # may pass 100. Flagged at the same 70/90 marks as eMMC life.
+            USED=$(echo "$SMART_OUT" | awk -F: '/^Percentage Used:/ {gsub(/[ \t%]/, "", $2); print $2; exit}')
+            if [[ "${USED:-}" =~ ^[0-9]+$ ]]; then
+                if   [ "$USED" -ge 90 ]; then record "smart:wear90:$DISK"
+                elif [ "$USED" -ge 70 ]; then record "smart:wear70:$DISK"
+                fi
+                SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV: ${USED}% of rated write endurance used"$'\n'
+            fi
+            continue
+        fi
+
+        # Bit 3 (value 8) is the drive's own "I am failing" verdict. With no
+        # verdict line at all (-A answered, -H not) there is nothing to judge,
+        # but the attributes below are still read.
+        if ! echo "$SMART_OUT" | grep -q "SMART overall-health\|SMART Health Status"; then
+            SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV$ROLE: no SMART verdict over this adapter; sector counts checked"$'\n'
+        elif [ $(( SMART_RC & 8 )) -ne 0 ]; then
             record "smart:health:$DISK"
         else
-            SMART_DETAIL="${SMART_DETAIL}  ✅ $DEV: SMART self-assessment passed"$'\n'
+            SMART_DETAIL="${SMART_DETAIL}  ✅ $DEV$ROLE: SMART self-assessment passed"$'\n'
         fi
 
         smart_attr() { echo "${SMART_OUT:-}" | awk -v id="$1" '$1==id {print $10; exit}'; }
@@ -538,7 +631,7 @@ if command -v smartctl &>/dev/null && [ "$IS_ROOT" -eq 1 ]; then
             record "smart:$NAME:$DISK" "$VAL"
             SMART_DETAIL="${SMART_DETAIL}  ℹ️ $DEV: raw attribute $ID = $VAL"$'\n'
         done
-    done
+    done < <(lsblk -dno NAME,TYPE,TRAN 2>/dev/null)
 fi
 
 # ── Report ───────────────────────────────────────────────────────────────────
@@ -628,7 +721,8 @@ if [ "$MODE" = "report" ]; then
             # disk, and it would latch as a permanent alert. Guardian installs
             # no packages on your node.
             say "  ℹ️ smartctl not installed — SMART checks skipped."
-            say "     To enable: sudo apt-get install smartmontools"
+            say "     umbrelOS 2.x includes it. On older versions:"
+            say "     sudo apt-get install smartmontools"
         else
             [ -n "$SMART_DETAIL" ] && printf '%s' "$SMART_DETAIL"
         fi
