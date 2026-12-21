@@ -162,7 +162,7 @@ To take the menu away again: `/setcommands`, pick the bot, and send a single `-`
 
 If you miss the 30-second window, the confirmation expires and you have to start over. For reboot/shutdown there's an additional **60-second grace period** after confirmation during which `/system_cancel` aborts the operation.
 
-All four commands are blocked by `/lock` (you must `/unlock <PIN>` first). They are reached through `/etc/sudoers.d/umbrel-guardian-system`, which lists **nineteen exact command lines and nothing else**: the five subcommands of `scripts/system_control.sh`, the read-only diagnostics in `disk_health.sh` and `verify_backup.sh`, `restore_file.sh --list`, the six umbreld procedures the gateway exposes, and two `systemd-run` invocations — one to restore damaged files, one to apply the timer schedules. Eighteen of the nineteen carry no wildcard at all; the exception is the app id on `apps.restart.mutate`, which the gateway validates against umbrelOS's own id format before it reaches umbreld. It is re-deployed on every boot by `reinstall-services.sh`, because `/etc/sudoers.d/` is wiped each boot.
+All four commands are blocked by `/lock` (you must `/unlock <PIN>` first). They are reached through `/etc/sudoers.d/umbrel-guardian-system`, which lists **twenty-one exact command lines and nothing else**: the five subcommands of `scripts/system_control.sh`, the read-only diagnostics in `disk_health.sh` and `verify_backup.sh`, `restore_file.sh --list`, the eight umbreld procedures the gateway exposes (the update checks under both their umbrelOS 2.1 and older names), and two `systemd-run` invocations — one to restore damaged files, one to apply the timer schedules. Twenty of the twenty-one carry no wildcard at all; the exception is the app id on `apps.restart.mutate`, which the gateway validates against umbrelOS's own id format before it reaches umbreld. It is re-deployed on every boot by `reinstall-services.sh`, because `/etc/sudoers.d/` is wiped each boot.
 
 ### When an app is stuck "restarting" forever
 
@@ -257,6 +257,7 @@ umbrel-guardian/
 ├── reinstall-services.sh       ← Re-install systemd services (post-OTA)
 ├── uninstall.sh                ← Clean removal
 ├── requirements.txt            ← Python deps installed into .venv at install time
+├── CHANGELOG.md                ← What changed in each update
 │
 ├── bot/
 │   └── guardian_bot.py         ← Telegram bot (runs via systemd, from .venv)
@@ -885,8 +886,8 @@ scripts/umbreld-query.sh  →  /usr/local/lib/umbrel-guardian/umbreld-query.sh
 ```
 
 It allows a short list of procedures and nothing else — read-only queries that
-take no arguments (the update checks under both their 2.x names, `update.*`, and
-the older `system.*` names that 1.7.x has), plus `apps.restart.mutate` with an app id it validates against
+take no arguments (the update checks under both their umbrelOS 2.1 names, `update.*`,
+and the older `system.*` names that 2.0 and 1.7.x have), plus `apps.restart.mutate` with an app id it validates against
 umbrelOS's own format. The result is **tighter than 1.7.4**, where `umbrel`
 could already run `umbreld client <anything>` unaided. `notifications.clear.mutate`
 is deliberately unreachable: clearing removes a notice from the dashboard for
@@ -994,7 +995,8 @@ sudo bash reinstall-services.sh
 ```
 
 This pulls the latest code and re-deploys the systemd units. Your `config.env` is
-not tracked by git and won't be overwritten.
+not tracked by git and won't be overwritten. See [CHANGELOG.md](CHANGELOG.md) for
+what each update changes.
 
 Two details are deliberate: `git pull` rather than `sudo git pull`, because the
 checkout belongs to `umbrel` and pulling as root leaves root-owned objects in
